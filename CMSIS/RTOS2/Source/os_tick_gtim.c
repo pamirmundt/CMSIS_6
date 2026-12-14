@@ -42,35 +42,37 @@ static uint8_t GTIM_PendIRQ;
 // Timer tick frequency
 static uint32_t GTIM_Clock;
 
-// Timer load value
-static uint32_t GTIM_Load;
+// Number of physical counter increments per tick
+static uint32_t GTIM_Interval;
 
 // Setup OS Tick.
 int32_t OS_Tick_Setup (uint32_t freq, IRQHandler_t handler) {
   uint32_t prio, bits;
+  uint32_t clock;
 
   if (freq == 0U) {
     return (-1);
   }
 
-  GTIM_PendIRQ = 0U;
-
   // Get timer clock
 #ifdef SCTR_BASE
-  GTIM_Clock = *(uint32_t*)(SCTR_BASE+0x20);
+  clock = *(uint32_t*)(SCTR_BASE+0x20);
 #else
   // FVP REFCLK CNTControl 100MHz
-  GTIM_Clock = 100000000UL;
+  clock = 100000000UL;
 #endif
 
+  if (freq > clock) {
+    return (-1);
+  }
+
+  GTIM_PendIRQ = 0U;
+  GTIM_Clock = clock;
   PL1_SetCounterFrequency(GTIM_Clock);
+  GTIM_Interval = GTIM_Clock / freq;
 
-  // Calculate load value
-  GTIM_Load = (GTIM_Clock / freq) - 1U;
-
-  // Disable Generic Timer and set load value
+  // Disable Generic Timer while configuring the interrupt
   PL1_SetControl(0U);
-  PL1_SetLoadValue(GTIM_Load);
 
   // Disable corresponding IRQ
   IRQ_Disable(GTIM_IRQ_NUM);
@@ -99,8 +101,8 @@ int32_t OS_Tick_Setup (uint32_t freq, IRQHandler_t handler) {
   // Set Private Timer interrupt priority
   IRQ_SetPriority(GTIM_IRQ_NUM, prio-1U);
 
-  // Set edge-triggered IRQ
-  IRQ_SetMode(GTIM_IRQ_NUM, IRQ_MODE_TRIG_EDGE);
+  // The timer asserts its output until the compare condition is cleared.
+  IRQ_SetMode(GTIM_IRQ_NUM, IRQ_MODE_TRIG_LEVEL);
 
   // Register tick interrupt handler function
   IRQ_SetHandler(GTIM_IRQ_NUM, handler);
@@ -113,7 +115,8 @@ int32_t OS_Tick_Setup (uint32_t freq, IRQHandler_t handler) {
   *(uint32_t*)SCTR_BASE |= 3U;
 #endif
 
-  // Enable timer control
+  // The Generic Timer expires at equality, after a full interval.
+  PL1_SetPhysicalCompareValue(PL1_GetCurrentPhysicalValue() + GTIM_Interval);
   PL1_SetControl(1U);
 
   return (0);
@@ -153,10 +156,35 @@ void OS_Tick_Disable (void) {
   }
 }
 
+// Return the offset in the current tick, including while its IRQ is pending.
+static uint32_t GTIM_GetPhase (uint64_t compare, uint64_t now) {
+  uint64_t elapsed;
+
+  if (GTIM_Interval == 0U) {
+    return (0U);
+  }
+
+  if (now < compare) {
+    return (GTIM_Interval - (uint32_t)(compare - now));
+  }
+
+  // The kernel accounts for the pending tick via OS_Tick_GetOverflow.
+  elapsed = now - compare;
+  if (elapsed >= GTIM_Interval) {
+    // More than one period late. Skip missed periods without losing phase.
+    elapsed %= GTIM_Interval;
+  }
+  return (uint32_t)elapsed;
+}
+
 // Acknowledge OS Tick IRQ.
 void OS_Tick_AcknowledgeIRQ (void) {
+  uint64_t compare = PL1_GetPhysicalCompareValue();
+  uint64_t now = PL1_GetCurrentPhysicalValue();
+
+  // Keep the next deadline on the original timeline, independent of IRQ latency.
+  PL1_SetPhysicalCompareValue(now + (GTIM_Interval - GTIM_GetPhase(compare, now)));
   IRQ_ClearPending (GTIM_IRQ_NUM);
-  PL1_SetLoadValue(GTIM_Load);
 }
 
 // Get OS Tick IRQ number.
@@ -171,12 +199,13 @@ uint32_t OS_Tick_GetClock (void) {
 
 // Get OS Tick interval.
 uint32_t OS_Tick_GetInterval (void) {
-  return (GTIM_Load + 1U);
+  return (GTIM_Interval);
 }
 
 // Get OS Tick count value.
 uint32_t OS_Tick_GetCount (void) {
-  return (GTIM_Load - PL1_GetCurrentValue());
+  uint64_t compare = PL1_GetPhysicalCompareValue();
+  return GTIM_GetPhase(compare, PL1_GetCurrentPhysicalValue());
 }
 
 // Get OS Tick overflow status.
