@@ -108,13 +108,10 @@ int32_t OS_Tick_Setup (uint32_t freq, IRQHandler_t handler) {
   // Enable corresponding interrupt
   IRQ_Enable(GTIM_IRQ_NUM);
 
-  // Enable system counter and timer control
+  // Enable the system counter. OS_Tick_Enable starts the timer.
 #ifdef SCTR_BASE
   *(uint32_t*)SCTR_BASE |= 3U;
 #endif
-
-  // Enable timer control
-  PL1_SetControl(1U);
 
   return (0);
 }
@@ -129,7 +126,7 @@ void OS_Tick_Enable (void) {
     IRQ_SetPending (GTIM_IRQ_NUM);
   }
 
-  // Start the Private Timer
+  // Start the Generic Timer
   ctrl = PL1_GetControl();
   // Set bit: Timer enable
   ctrl |= 1U;
