@@ -220,8 +220,9 @@ __WEAK int32_t IRQ_SetMode (IRQn_ID_t irqn, uint32_t mode) {
       GIC_SetConfiguration((IRQn_Type)irqn, cfg);
       GIC_SetTarget       ((IRQn_Type)irqn, cpu);
 
-      if (secure != 0U) {
-        GIC_SetGroup ((IRQn_Type)irqn, secure);
+      if ((GIC_DistributorInfo() & (1UL << 10U)) != 0U) {
+        // GICv1/v2 Group 0 is Secure; Group 1 is Non-secure.
+        GIC_SetGroup ((IRQn_Type)irqn, (secure != 0U) ? 0U : 1U);
       }
     }
   } else {
@@ -256,6 +257,12 @@ __WEAK uint32_t IRQ_GetMode (IRQn_ID_t irqn) {
     }
     // Get interrupt CPU targets
     mode |= GIC_GetTarget ((IRQn_Type)irqn) << IRQ_MODE_CPU_Pos;
+
+    // Without Security Extensions, all interrupts are Non-secure.
+    if (((GIC_DistributorInfo() & (1UL << 10U)) != 0U) &&
+        (GIC_GetGroup((IRQn_Type)irqn) == 0U)) {
+      mode |= IRQ_MODE_DOMAIN_SECURE;
+    }
 
   } else {
     mode = IRQ_MODE_ERROR;
