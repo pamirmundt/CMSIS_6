@@ -558,10 +558,17 @@ __STATIC_FORCEINLINE void L1C_InvalidateBTAC(void) {
 
 }
 
-/** \brief  Invalidate the whole instruction cache
+/** \brief  Invalidate the local instruction cache to the Point of Unification.
 */
 __STATIC_FORCEINLINE void L1C_InvalidateICacheAll(void) {
-
+  __DSB();  // Complete any preceding data cache maintenance.
+#if defined(__aarch64__)
+  __ASM volatile ("ic iallu" ::: "memory");
+#else
+  __set_CP(15, 0, 0U, 7, 5, 0);  // ICIALLU
+#endif
+  __DSB();
+  __ISB();
 }
 
 /** \brief  Invalidate the whole data cache.
